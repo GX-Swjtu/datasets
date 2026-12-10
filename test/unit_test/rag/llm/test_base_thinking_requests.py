@@ -93,8 +93,13 @@ def test_thinking_survives_until_sdk_request(method, controls, enabled):
 @pytest.mark.parametrize("max_rounds", [0, 1], ids=["fallback", "next-round"])
 def test_tool_rounds_and_fallback_keep_thinking_enabled(method, max_rounds):
     model, calls = make_model(tool_round=True, max_rounds=max_rounds)
-    result = asyncio.run(invoke(model, method, {"thinking": "enabled", "model_type": "chat"}))
+    saved_tools = [{"type": "function", "function": {"name": "old_tool", "parameters": {}}}]
+    conf = {"thinking": "enabled", "model_type": "chat", "tools": saved_tools, "tool_choice": "required"}
+    original = deepcopy(conf)
+    result = asyncio.run(invoke(model, method, conf))
+    assert conf == original
     assert len(calls) == 2
+    assert calls[0]["tools"] == model.tools and calls[0]["tool_choice"] == "auto"
     assert all(call["extra_body"] == {"enable_thinking": True} for call in calls)
     assert all("model_type" not in call and "thinking" not in call for call in calls)
     model.toolcall_session.tool_call_async.assert_awaited_once_with("lookup", {})
@@ -104,7 +109,19 @@ def test_tool_rounds_and_fallback_keep_thinking_enabled(method, max_rounds):
         assert "思考片段二" in str(result)
         assert calls[-1]["tool_choice"] == ("none" if max_rounds == 0 else "auto")
     elif max_rounds == 0:
-        assert "tools" not in calls[-1]
+        assert "tools" not in calls[-1] and "tool_choice" not in calls[-1]
+
+
+@pytest.mark.parametrize("method", ["async_chat", "async_chat_streamly"])
+@pytest.mark.parametrize("tools", [[], [{"type": "function", "function": {"name": "lookup"}}]])
+def test_plain_chat_preserves_only_paired_tool_settings(method, tools):
+    model, calls = make_model()
+    asyncio.run(invoke(model, method, {"tools": tools, "tool_choice": "none"}))
+    (request,) = calls
+    if tools:
+        assert request["tools"] == tools and request["tool_choice"] == "none"
+    else:
+        assert "tools" not in request and "tool_choice" not in request
 
 
 @pytest.mark.parametrize("method", METHODS)

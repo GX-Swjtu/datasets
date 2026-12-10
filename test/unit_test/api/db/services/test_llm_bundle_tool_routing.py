@@ -27,10 +27,14 @@ streaming siblings kept it.
 """
 
 import asyncio
+import json
 
+import httpx
 import pytest
+from openai import AsyncOpenAI
 
 from api.db.services.llm_service import LLMBundle
+from rag.llm.chat_model import OpenAI_APIChat
 
 pytestmark = pytest.mark.p1
 
@@ -102,3 +106,38 @@ def test_model_without_tool_support_still_works():
 def test_model_implementing_neither_raises():
     with pytest.raises(RuntimeError, match="async_chat"):
         _chat(_bundle(object()))
+
+
+@pytest.mark.parametrize(
+    "saved_tools",
+    [{}, {"tools": []}, {"tools": None}, {"tool_choice": "auto"}, {"tools": [], "tool_choice": "auto"}],
+    ids=["omitted", "empty", "null", "choice-only", "empty-with-choice"],
+)
+async def test_unbound_private_model_omits_empty_tool_fields(saved_tools):
+    requests = []
+
+    def completion(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "id": "test",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "private-chat",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "answer"}, "finish_reason": "stop"}],
+        })
+
+    mdl = OpenAI_APIChat.__new__(OpenAI_APIChat)
+    mdl.model_name = "private-chat"
+    mdl.is_tools = False
+    mdl.max_retries = 0
+    settings = {"temperature": 0.2, **saved_tools}
+    transport = httpx.MockTransport(completion)
+    async with AsyncOpenAI(api_key="test", base_url="http://gateway.invalid/v1", http_client=httpx.AsyncClient(transport=transport)) as client:
+        mdl.async_client = client
+        result = await _bundle(mdl).async_chat("system", [{"role": "user", "content": "hi"}], settings)
+
+    assert result == "answer"
+    (body,) = requests
+    assert "tools" not in body and "tool_choice" not in body
+    assert body["temperature"] == 0.2
+    assert settings == {"temperature": 0.2, **saved_tools}

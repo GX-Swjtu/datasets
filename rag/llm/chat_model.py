@@ -285,6 +285,12 @@ class Base(ABC):
         prefix = "" if reasoning_start else "<think>"
         return prefix + reasoning + "</think>", True
 
+    async def _create_plain_chat_completion(self, **request):
+        if not request.get("tools"):
+            request.pop("tools", None)
+            request.pop("tool_choice", None)
+        return await self.async_client.chat.completions.create(**request)
+
     async def _async_chat_streamly(self, history, gen_conf, **kwargs):
         logging.info("[HISTORY STREAMLY]" + json.dumps(history, ensure_ascii=False, indent=4))
         reasoning_start = False
@@ -303,7 +309,7 @@ class Base(ABC):
             request_kwargs["stop"] = stop
         request_kwargs.update(extra_request_kwargs)
 
-        response = await self.async_client.chat.completions.create(**request_kwargs)
+        response = await self._create_plain_chat_completion(**request_kwargs)
         async for resp in response:
             if not resp.choices:
                 continue
@@ -505,16 +511,16 @@ class Base(ABC):
         return {"tools": tools, "tool_choice": tool_choice}
 
     async def async_chat_with_tools(self, system: str, history: list, gen_conf: dict | None = None):
-        original_gen_conf = dict(gen_conf or {})
+        base_gen_conf = dict(gen_conf or {})
+        base_gen_conf.pop("tools", None)
+        base_gen_conf.pop("tool_choice", None)
         gen_conf, extra_request_kwargs = _apply_model_family_policies(
             self.model_name,
             backend="base",
-            gen_conf=original_gen_conf,
+            gen_conf=base_gen_conf,
             request_kwargs={},
         )
         gen_conf = self._clean_conf(gen_conf)
-        gen_conf.pop("tools", None)
-        gen_conf.pop("tool_choice", None)
         if system and history and history[0].get("role") != "system":
             history.insert(0, {"role": "system", "content": system})
 
@@ -577,7 +583,7 @@ class Base(ABC):
 
                 logging.warning(f"Exceed max rounds: {self.max_rounds}")
                 history.append({"role": "user", "content": f"Exceed max rounds: {self.max_rounds}"})
-                response, token_count = await self._async_chat(history, original_gen_conf)
+                response, token_count = await self._async_chat(history, base_gen_conf)
                 ans += response
                 # _async_chat set self.last_usage to its own call; fold it into the aggregate.
                 _fb = getattr(self, "last_usage", None) or {}
@@ -805,7 +811,7 @@ class Base(ABC):
         )
         gen_conf = self._clean_conf(gen_conf)
 
-        response = await self.async_client.chat.completions.create(model=self.model_name, messages=history, **gen_conf, **kwargs)
+        response = await self._create_plain_chat_completion(model=self.model_name, messages=history, **gen_conf, **kwargs)
 
         # Capture prompt/completion split for accurate Langfuse + run aggregation.
         self.last_usage = usage_from_response(response)
